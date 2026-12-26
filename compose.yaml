@@ -1,0 +1,15 @@
+services:
+  postgres:
+    image: postgres:17            # PostgreSQL version 17
+    container_name: invoice-postgres
+    environment:                  # settings the postgres image reads at startup
+      POSTGRES_DB: invoicedb      # database name
+      POSTGRES_USER: invoice      # username
+      POSTGRES_PASSWORD: invoice  # password (local only, never a real one)
+    ports:
+      - "5433:5432"               # laptop port : container port
+    volumes:
+      - invoice-data:/var/lib/postgresql/data   # keep data when the container stops
+
+volumes:
+  invoice-data:
