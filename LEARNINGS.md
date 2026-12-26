@@ -1,59 +1,100 @@
-The 3 questions
+# Learnings - Project 2: Invoice Service
 
-1. What do Customer and Long tell Spring?
+## What I built
 
-Customer: which entity (which table) this repository works with
-Long: the type of its ID field, so findById takes a Long
+A Spring Boot service with 3 APIs: create customer, get customer, create invoice. The invoice tax and total are worked out by the service. PostgreSQL runs in Docker, and I tested everything through Swagger.
 
-2. Where does the code come from, if the interface is empty?
-When the app starts, Spring sees extends JpaRepository, and generates a class that implements your interface, with real database code inside save(), findById() and the rest. You saw this in the startup log: Found X JPA repository interfaces. That's Spring finding them so it can create them.
+## How a request flows
 
-3. What query would Spring write for findByName(String name)?
-Spring reads the method name: find + By + Name, meaning "find the rows where name equals the value passed in":
+```
+Client -> Controller -> Service -> Repository -> DB
+         (request DTO)   (entity)
+Client <- Controller <- Service <- Repository <- DB
+         (response DTO)  (entity)
+```
 
-sql
-SELECT * FROM customers WHERE name = ?
+- Controller = receives the HTTP request, no business logic (like ConsoleMenu in Project 1)
+- Service = the rules (duplicate email check, tax calculation)
+- Repository = talks to the database. Older code calls this layer DAO, same job.
+- Entities stay inside the app. DTOs are what goes in and out of the API.
 
-The same rule gives you existsByEmail ("is there a row with this email?") and findByEmailAndName (both fields must match). The name must use the field names from your entity, e.g. name and email.
+## REST basics
 
-One line to remember
+- POST = create (201), GET = read (200), PUT = update, DELETE = delete. This is CRUD.
+- 400 = bad input, 404 = not found, 409 = conflict (duplicate), 500 = server bug
+- URLs name things (`/customers/1`), the method says what to do
 
-@Entity = table · JpaRepository = Spring writes the save/find code · method name = query.
+## JPA
 
-2. The real source code
+- JPA is a standard for mapping Java classes to database tables. Hibernate is the library that actually does it. It's added as a dependency, not part of Java itself.
+- `@Entity` = this class is a table. `@Id` + `@GeneratedValue` = the database picks the id.
+- `@ManyToOne` on Invoice -> the `invoices` table gets a `customer_id` column pointing to `customers.id`. JPA does the join for me.
+- `id` is `Long`, not `long`, because a new object has no id yet (null). `save()` uses that to decide INSERT or UPDATE.
+- JPA needs an empty constructor: it creates an empty object first, then fills the fields from the row. I made it `protected` so my own code doesn't use it.
+- `EnumType.STRING` stores `"PAID"` instead of a number. With the default (numbers), reordering the enum would silently change every stored status.
+- `ddl-auto=update` creates and changes tables (DDL). CRUD is DML and happens when the repository is called.
+- `show-sql=true` prints every SQL statement Hibernate runs. Very useful while learning.
 
-In VS Code, press Ctrl+P, type #SimpleJpaRepository, and open it. You'll see Spring's actual save, findById and so on. The real code is longer than my version, but it's the same idea. (If it doesn't show up, Ctrl+Click on JpaRepository in your interface to open Spring's code from there.)
+## Repositories
 
-3. The SQL it generates
+- `interface CustomerRepository extends JpaRepository<Customer, Long>` with no code inside gives me save, findById, findAll, deleteById, count...
+- `<Customer, Long>` = which entity, and the type of its id
+- Spring generates the class at startup, in memory. There is no .java file for it. The real work is done by `SimpleJpaRepository`.
+- Methods are built from the name: `existsByEmail(email)` became `select ... where email = ? fetch first rows only`. I never wrote that SQL.
+- An interface `extends` another interface. A class `implements` one. I write extends, Spring's generated class does implements.
 
-This is the most useful view. Because of show-sql=true, Hibernate prints every statement it runs:
+## DTOs and records
 
-Right now: scroll up in the app's console to the lines starting with Hibernate: create table customers .... That's the table code JPA generated from your @Entity classes.
-In Step 8: when your service calls customerRepository.save(...), you'll see Hibernate: insert into customers ... appear live in the console.
+- The request DTO only has what the client is allowed to decide. `CreateInvoiceRequest` has customerId, description, amount, taxRate. Tax, total, status and date are decided by the server, so the client can't send a fake total or mark it PAID.
+- I first put all the response fields in the request DTO. That's exactly the problem DTOs are meant to stop.
+- Returning the entity directly would expose every field, tie the API to the database, and can cause infinite JSON loops with two-way relationships.
+- Records are short immutable classes: one line gives fields, constructor, getters (`email()` not `getEmail()`), equals, toString. Good for DTOs. Entities have to be classes because JPA needs the empty constructor and settable fields.
 
-DTOs (Data Transfer Objects)
+## Dependency injection
 
-A DTO is a small class that defines what the API accepts and what it returns. It's separate from your entity.
+- In Project 1, Main created the repository and passed it into the service.
+- Now I mark the class `@Service`, ask for the repository in the constructor, and Spring creates both and passes it in. I never write `new` for services or repositories.
 
-Model vs entity:
+## Money with BigDecimal
 
-model is just the folder (package) name you chose. You could have called it entity or domain, and plenty of projects do.
-An entity is a class marked @Entity: one that maps to a database table.
+- `*`, `/`, `+` don't work on BigDecimal. Use `multiply`, `divide(x, 2, RoundingMode.HALF_UP)`, `add`.
+- `divide` without a scale crashes if the result never ends (like dividing by 3). Always give the rounding.
+- Use `new BigDecimal("100")` with a string, not a double.
+- 999.99 at 18% = 179.9982 -> rounded to 180.00, total 1179.99
 
-In your project, Customer and Invoice are entities and live in model. But InvoiceStatus is also in model, and it's not an entity: it has no @Entity and no table of its own. It's an enum stored inside the invoices table.
+## Validation
 
-So when I say "entity", I mean Customer or Invoice.
+- Annotations on the request DTO: `@NotBlank`, `@Email`, `@Size`, `@NotNull`, `@Positive`, `@Digits`, `@DecimalMin`, `@DecimalMax`
+- `@Valid` in the controller turns them on. Without it the rules are ignored.
+- `@NotNull` only blocks missing values. `@NotBlank` also blocks `""` and spaces.
+- `@Positive`, `@DecimalMin` etc. skip null values, so a required number needs `@NotNull` too.
+- Bad input never reaches the service, Spring returns 400 first.
 
-Repository: ✅ yes, it talks to the database. One correction: your repository uses extends, not implements:
-java
-public interface CustomerRepository extends JpaRepository<Customer, Long>
-An interface extends another interface: "CustomerRepository has everything JpaRepository has, plus existsByEmail".
-A class implements an interface: "this class provides the actual code".
+## Errors
 
-Here you write extends (interface to interface), and Spring's generated class does the implements, behind the scenes, when the app starts.
+- `@ResponseStatus(HttpStatus.NOT_FOUND)` goes on the exception **class**, not the constructor (it won't compile on a constructor).
+- `@ResponseStatus` on a controller method changes the success code, e.g. 201 for create.
 
-Package	Contains	Talks to
-model	Entities (Customer, Invoice) + InvoiceStatus	Mapped to database tables
-repository	Interfaces that extend JpaRepository	The database
-dto	Records defining API input and output	The client (Swagger)
+## Problems I hit and how I fixed them
 
+- **Port 5432 already used** by another Postgres container -> mapped `5433:5432` in compose.yaml. The app connects to 5433 because it runs on my laptop, the laptop side of the mapping.
+- **`invalid value for parameter "TimeZone": "Asia/Calcutta"`** -> Java on Windows uses the old name, PostgreSQL 17 rejects it. Fixed with `TimeZone.setDefault(TimeZone.getTimeZone("Asia/Kolkata"))` in `main()`.
+- **Connection refused** -> the database container wasn't running after a restart. Start Rancher Desktop, then `docker compose up -d`, then the app.
+- **Reading long errors** -> scroll to the last `Caused by:`, that's the real reason. Everything after it is a knock-on effect.
+- **Error message missing from responses** -> Spring Boot 4 renamed `server.error.include-message` to `spring.web.error.include-message`. The old name is ignored with no warning. Most tutorials are still for Spring Boot 3.
+- **Swagger 404 after adding the dependency** -> the VS Code Run button used the old classpath. `mvn spring-boot:run` picks up new dependencies.
+- **springdoc version** has to match Spring Boot: 3.x for Spring Boot 4, 2.x for Spring Boot 3.
+- **Wrong constructor argument order** -> four BigDecimal parameters in a row, so the compiler can't catch a swap. Ctrl+Shift+Space shows parameter names.
+- **Autocomplete suggestions** sometimes invent method names. Check against the real code.
+- **Git:** `git commit` needs `-m "message"`. Push only works after the first commit (add -> commit -> push). For multiple GitHub accounts, put the username in the remote URL.
+
+## Docker
+
+- Image = the template, container = a running copy of it
+- Port mapping `5433:5432` = laptop port : container port
+- Volume = data survives when the container stops
+- `docker compose up -d` to start, `docker compose stop` to stop, `docker ps` to check
+
+## One line to remember
+
+@Entity = table · JpaRepository = Spring writes the database code · method name = query · DTO = what the API accepts and returns · @Valid = check before the service runs
