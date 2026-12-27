@@ -98,3 +98,10 @@ Client <- Controller <- Service <- Repository <- DB
 ## One line to remember
 
 @Entity = table · JpaRepository = Spring writes the database code · method name = query · DTO = what the API accepts and returns · @Valid = check before the service runs
+
+## 27 December — Asif
+
+- Mocking a repository isolates tax arithmetic. A half-cent case distinguishes HALF_UP from rounding down.
+- MockMvc verifies JSON binding and HTTP responses. Testcontainers also exercises PostgreSQL foreign keys, generated IDs and numeric columns.
+- Database pagination needs a consistent order. Sorting by the unique invoice ID avoids ties when several invoices share an issue date.
+- A status check and a later save can race. The status update reads the row under a write lock and commits within one transaction.

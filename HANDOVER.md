@@ -39,3 +39,11 @@ Follow the README to run it. Everything should work from Swagger once the databa
 
 - `ddl-auto=update` creates the tables. Fine for learning, a real project would use Flyway.
 - No tests yet. That's your part of the swap.
+
+## Round 2 — Asif, 27 December
+
+The original checklist above describes the incoming handover. The lookup, paginated customer invoices, final status changes and error advice are now implemented. See README for the request format. The inherited endpoints have Mockito, MockMvc and PostgreSQL coverage.
+
+For the peer exchange, Khaiser should test the new routes, including unknown IDs, empty pages, customer isolation, page limits, repeated decisions, conflicting status changes and validation error fields. Confirm whether PAID and CANCELLED should remain final.
+
+Two inherited precision limits merit a follow-up. The request accepts more fractional tax-rate digits than the database stores. Also, adding tax to a maximum-size amount can exceed the total column precision.

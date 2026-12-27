@@ -6,10 +6,23 @@ services:
       POSTGRES_DB: invoicedb      # database name
       POSTGRES_USER: invoice      # username
       POSTGRES_PASSWORD: invoice  # password (local only, never a real one)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U invoice -d invoicedb"]
+      interval: 3s
+      retries: 20
     ports:
-      - "5433:5432"               # laptop port : container port
+      - "127.0.0.1:5433:5432"               # laptop port : container port
     volumes:
       - invoice-data:/var/lib/postgresql/data   # keep data when the container stops
+
+  app:
+    build: .
+    ports: ["127.0.0.1:${INVOICE_PORT:-8080}:8080"]
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/invoicedb
+    depends_on:
+      postgres:
+        condition: service_healthy
 
 volumes:
   invoice-data:
