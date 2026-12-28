@@ -47,3 +47,12 @@ The original checklist above describes the incoming handover. The lookup, pagina
 For the peer exchange, Khaiser should test the new routes, including unknown IDs, empty pages, customer isolation, page limits, repeated decisions, conflicting status changes and validation error fields. Confirm whether PAID and CANCELLED should remain final.
 
 Two inherited precision limits merit a follow-up. The request accepts more fractional tax-rate digits than the database stores. Also, adding tax to a maximum-size amount can exceed the total column precision.
+
+## Round 2 review - Khaiser, 28 December
+
+Branch `test/invoice-new-routes`, opened as a PR into `feature/invoice-management`. 50 tests, all passing.
+
+- `pom.xml`: surefire runs tests with `-Duser.timezone=Asia/Kolkata`. Without it `InvoiceServiceApplicationTests` fails on Windows machines where Java reports `Asia/Calcutta`, because tests never run `main()`.
+- `InvoiceStatusAndPagingTest` (Mockito, 13 tests): ISSUED to PAID or CANCELLED, repeating a decision, PAID and CANCELLED can't switch (409, status unchanged), unknown invoice 404, invalid paging 400 before any query, unknown customer 404, and the repository is asked for newest first with the requested page.
+- `NewRoutesTest` (`@WebMvcTest`, 13 tests): invoice lookup JSON and 404, list defaults (page 0, size 10), page totals, non-numeric page 400, unknown customer 404, PATCH success, invalid or missing status 400 with the field message, 409 passed through with its message.
+- `InvoiceStatusRaceTest` (Testcontainers, 1 test): 2 PAID and 2 CANCELLED sent at once. The winning decision gets two 200s, the other gets two 409s, and the stored status matches the winner.
