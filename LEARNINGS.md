@@ -98,3 +98,24 @@ Client <- Controller <- Service <- Repository <- DB
 ## One line to remember
 
 @Entity = table · JpaRepository = Spring writes the database code · method name = query · DTO = what the API accepts and returns · @Valid = check before the service runs
+
+## 27 December — Asif
+
+- Mocking a repository isolates tax arithmetic. A half-cent case distinguishes HALF_UP from rounding down.
+- MockMvc verifies JSON binding and HTTP responses. Testcontainers also exercises PostgreSQL foreign keys, generated IDs and numeric columns.
+- Database pagination needs a consistent order. Sorting by the unique invoice ID avoids ties when several invoices share an issue date.
+- A status check and a later save can race. The status update reads the row under a write lock and commits within one transaction.
+
+## 28 December - Khaiser, testing Asif's new routes
+
+- `@SpringBootTest` starts the app without calling `main()`. My Asia/Kolkata fix in `main()` never ran in tests, so the PostgreSQL test failed on my machine with `invalid value for parameter "TimeZone": "Asia/Calcutta"` but passed on Asif's.
+- A `static {}` block didn't help either. Spring reads the application class without initialising it, and the database connection opens first. Setting `-Duser.timezone=Asia/Kolkata` in the surefire `argLine` fixes it for every test.
+- A plugin is a tool Maven runs during the build (surefire runs the tests). A library is code my code calls (Mockito, JUnit). Plugins go in `<build><plugins>`, libraries in `<dependencies>`.
+- Mockito is its own library, not part of Spring. It comes in through `spring-boot-starter-test` with JUnit, MockMvc and JsonPath, test scope only.
+- `mock()` is for plain unit tests with no Spring. `@MockitoBean` puts a mock into the Spring context, so `@WebMvcTest` controllers get a fake service.
+- A mock returns null, 0, false or empty for anything not stubbed.
+- `@EnumSource(names = ...)` runs a test once per enum value.
+- `ArgumentCaptor` grabs the argument a mock was called with. It showed the service really asks the repository for newest first, page 2, size 5.
+- `verifyNoInteractions` proves bad input is rejected before the service or the database is touched.
+- Testing each layer on its own: the service test checks when a 409 is thrown, and the controller test checks that a 409 from the service reaches the client as a 409 with the message.
+- With 2 PAID and 2 CANCELLED sent at once, the winner's two requests get 200 (a repeat is allowed) and the other two get 409. Comparing the whole list of statuses against the stored status checks all four in one assert.
