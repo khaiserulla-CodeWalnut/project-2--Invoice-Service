@@ -60,6 +60,9 @@ class InvoiceStatusRaceTest {
 
         // Whatever got saved is the winner: its requests get 200, the other decision's get 409
         InvoiceStatus stored = invoices.findById(invoiceId).orElseThrow().getStatus();
+        // Without this, an invoice stuck at ISSUED would expect four 409s and still pass
+        assertTrue(stored == InvoiceStatus.PAID || stored == InvoiceStatus.CANCELLED,
+                "Expected a winner, got " + stored);
         List<Integer> expected = new ArrayList<>();
         for (String decision : decisions) {
             expected.add(decision.equals(stored.name()) ? 200 : 409);
