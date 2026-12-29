@@ -6,7 +6,7 @@ Data is stored in PostgreSQL, which runs in Docker. See [Round 2 scope](#assigne
 
 ## Project 4 draft — consume OrderPlaced
 
-The default REST workflow below still runs without RabbitMQ. Enable the `messaging` profile to process [OrderPlaced v1](https://github.com/khaiserulla-CodeWalnut/project-4-order-service/blob/ace48f2067d51f8eedfd23f226e8f40510121a3c/EVENTS.md). This milestone ends at a saved invoice. Publishing `InvoiceGenerated` to Audit is pending.
+The default REST workflow below still runs without RabbitMQ. Enable the `messaging` profile to process [OrderPlaced v1](https://github.com/khaiserulla-CodeWalnut/project-4-order-service/blob/ace48f2067d51f8eedfd23f226e8f40510121a3c/EVENTS.md). Each new order-driven invoice also produces an `InvoiceGenerated` v1 event for Audit. Direct REST invoice creation has no order ID and does not publish an order event.
 
 ### Run against the Order broker
 
@@ -14,7 +14,8 @@ The default REST workflow below still runs without RabbitMQ. Enable the `messagi
 2. For Docker Desktop set `SPRING_RABBITMQ_USERNAME` and `SPRING_RABBITMQ_PASSWORD` in your shell or the ignored local `.env`. The override connects to `host.docker.internal:5672`. Override `SPRING_RABBITMQ_HOST` and `SPRING_RABBITMQ_PORT` if needed.
 3. From Invoice run `docker compose -f compose.yaml -f compose.messaging.yaml up --build -d`. For a host Maven run, start only Invoice PostgreSQL, export the broker settings in your shell, use localhost as the host and run `SPRING_PROFILES_ACTIVE=messaging mvn spring-boot:run`.
 4. **Before placing an order**, check the RabbitMQ dashboard for one active Invoice consumer and a binding from topic exchange `orders` to `invoice-service.order-placed` with routing key `order.placed`. The reviewed Order relay can mark an unroutable event as published. Start the Order API after the binding exists.
-5. Create a customer in Invoice and use the returned ID in the Order request. Replace both occurrences of 1 with that ID.
+5. Start [Audit in shared-broker mode](https://github.com/shaikasifasiii/audit-service/blob/c787fcf/README.md#share-a-rabbitmq-broker-on-docker-desktop). Verify that `audit.invoice-generated` is bound to the durable topic exchange `invoices` with key `invoice.generated` on the same virtual host. Audit owns this binding.
+6. Create a customer in Invoice and use the returned ID in the Order request. Replace both occurrences of 1 with that ID.
 
 ```sh
 curl -i http://localhost:8080/customers -H 'Content-Type: application/json' \
@@ -26,13 +27,29 @@ curl 'http://localhost:8080/customers/1/invoices?page=0&size=10'
 
 Order returns 201 before asynchronous processing finishes. Refresh the last request after the relay runs. Expect an ISSUED invoice with 180.00 tax and a total of 1179.99.
 
+Use the actual order ID from the POST response in `GET http://localhost:8085/api/audits/orders/{orderId}`. Look for the matching invoice ID, total 1179.99 and status ISSUED. The history API returns order and invoice IDs as strings.
+
+### InvoiceGenerated delivery
+
+The same PostgreSQL transaction writes the invoice, its processed-order link and one `invoice_outbox` row. The payload captures the original invoice status and total, a UTC timestamp, a new event UUID and the order, invoice and customer IDs. It never includes customer names or emails. The source UUID ties the row to the incoming event. Existing processed orders from before this update are not backfilled.
+
+The relay polls every second and claims up to 25 events per run. A short database claim defers each retry for ten seconds. It publishes persistent JSON with the event UUID as `message_id`. It waits up to five seconds for a positive publisher confirmation and checks for a mandatory return before setting `published_at`. A timeout, negative confirmation, unroutable return or broker failure leaves the record pending. The same UUID and payload are reused after a crash or retry. Audit deduplicates by UUID.
+
+RabbitMQ confirms routing to at least one matching queue. Confirm Audit delivery separately through its history endpoint, especially when multiple queues bind the same key. A successful broker send followed by a database failure can result in another delivery. Published rows are retained. To inspect delivery in the Invoice database:
+
+```sql
+SELECT p.order_id, p.invoice_id, o.event_id, o.next_attempt_at, o.published_at
+FROM invoice_outbox o JOIN processed_orders p ON p.event_id = o.source_event_id
+ORDER BY p.order_id DESC;
+```
+
 ### Delivery guarantees and failure checks
 
 - A JSON message must carry a RabbitMQ `message_id` matching the payload UUID. The listener reads the raw body without a Java type header. It checks the event version, customer and order IDs, timestamp and invoice fields.
 - The consumer inserts the event UUID into `processed_orders`, creates the invoice using the existing service, then records its invoice ID in one transaction. PostgreSQL serializes duplicate claims. Only successful transactions retain a claim. Deduplication is by event ID, so the publisher must reuse the UUID on retries. These records are retained indefinitely.
 - Unknown customers, malformed events and mismatched IDs go directly to `invoice-service.order-placed.dlq`. Database and transaction failures get two retries after the initial attempt. After exhaustion the message goes to the same queue. To replay after correcting an underlying problem, keep the original event and message ID.
 - A valid maximum amount at 100% tax totals 19,999,999,999.98. The total column now uses NUMERIC(13,2). This project uses Hibernate schema update, which can widen an existing column at startup. The messaging profile also creates the receipt table via `processed-orders.sql`.
-- Run `mvn -Dtest=OrderMessagingIntegrationTest test` with Docker for the five broker/database checks. They use disposable containers and v1 messages. The separate two-service walkthrough above exercises the actual Order publisher.
+- Run `mvn -Dtest=OrderMessagingIntegrationTest test` with Docker for the seven broker/database checks. They use disposable containers and v1 messages. They also check rollback when the outbox insert fails and retry after binding a previously missing queue. The separate three-service walkthrough above exercises the real Order publisher and Audit consumer.
 
 ## Run with Docker Compose
 

@@ -66,4 +66,9 @@ Start with the [messaging walkthrough](README.md#project-4-draft--consume-orderp
 - Verified with Java 21, PostgreSQL 17 and RabbitMQ 4. The broker tests cover replay, maximum totals, concurrent claims, invalid message IDs, unknown customers and rollback after a simulated serialization failure.
 - Separately ran Order commit `ace48f2` and this app against an isolated broker and separate databases. Placing a 999.99 order at 18% created an ISSUED invoice for 1179.99. The processed row linked the event, order and invoice IDs. Start Invoice before placing orders while the upstream routing fix is pending.
 
-Next steps for Asif include reliable InvoiceGenerated publication, Order-side tests and checking the full Audit flow. Avoid using this draft with live orders expecting downstream events. Already committed event IDs will be skipped on replay.
+### Round 4 draft update — InvoiceGenerated
+
+- `OrderInvoiceService` stores the v1 event with the invoice in PostgreSQL. `InvoiceOutboxRelay` uses publisher confirmations and mandatory returns, retrying the same payload and UUID until routed. Delivery is at least once. Direct REST calls and receipts from before this change do not create events.
+- Start Invoice and Audit on the same RabbitMQ virtual host before placing orders. Check both queue bindings and the Audit history. If no queue matches, the row stays pending and becomes eligible for retry after ten seconds. An unrelated matching queue can also produce a successful confirmation.
+- Verified 57 tests on Java 21. In a separate live run with Order at `ace48f2` and Audit at `c787fcf`, the first order arrived before the Audit queue was bound. The relay recovered the original event after Audit started. The history API returned 1179.99, the expected IDs and ISSUED. Replaying that event left one matching record. A second order with Audit online produced a separate entry for 11.80.
+- Remaining work includes the inherited Order tests and the upstream routing review. The three-service check covered messaging and persistence. Distributed tracing remains a separate handover task.

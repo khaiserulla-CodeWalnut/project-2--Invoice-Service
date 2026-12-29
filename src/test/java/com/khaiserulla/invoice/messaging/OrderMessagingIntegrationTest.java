@@ -9,7 +9,13 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.amqp.core.AmqpAdmin;
+import org.springframework.amqp.core.BindingBuilder;
+import org.springframework.amqp.core.MessageDeliveryMode;
+import org.springframework.amqp.core.Queue;
+import org.springframework.amqp.core.TopicExchange;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageBuilder;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
@@ -28,7 +34,7 @@ import tools.jackson.databind.json.JsonMapper;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest
+@SpringBootTest(properties = "invoice.relay.initial-delay-ms=3600000")
 @ActiveProfiles("messaging")
 @Testcontainers
 class OrderMessagingIntegrationTest {
@@ -51,6 +57,85 @@ class OrderMessagingIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired OrderInvoiceService orders;
     @Autowired JsonMapper json;
+    @Autowired AmqpAdmin admin;
+    @Autowired InvoiceOutboxRelay relay;
+
+    @BeforeEach
+    void resetOutbox() {
+        // Only this test class uses this disposable database. Drive relay attempts explicitly.
+        jdbc.update("DELETE FROM invoice_outbox");
+    }
+
+    @Test
+    void unroutableEventStaysPendingAndPublishesOriginalSnapshotOnceAfterBinding() {
+        long customer = customer();
+        Message source = event(customer, 9, "999.99", 18);
+        send(source);
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(1, invoiceCount(customer)));
+        UUID id = jdbc.queryForObject("SELECT event_id FROM invoice_outbox", UUID.class);
+        assertNotEquals(source.getMessageProperties().getMessageId(), id.toString());
+
+        relay.publishPending();
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT count(*) FROM invoice_outbox WHERE published_at IS NULL AND next_attempt_at > now()
+                """, Integer.class));
+
+        // The invoice may change before the next send. Publish the snapshot captured at creation.
+        jdbc.update("UPDATE invoices SET status='PAID' WHERE customer_id=?", customer);
+        Queue audit = new Queue("audit.invoice-generated", true);
+        admin.declareQueue(audit);
+        try {
+            admin.declareBinding(BindingBuilder.bind(audit).to(new TopicExchange("invoices")).with("invoice.generated"));
+            jdbc.update("UPDATE invoice_outbox SET next_attempt_at = now()");
+            relay.publishPending();
+            Message delivery = rabbit.receive(audit.getName(), 5000);
+            assertNotNull(delivery);
+            var headers = delivery.getMessageProperties();
+            assertEquals("application/json", headers.getContentType());
+            assertEquals(MessageDeliveryMode.PERSISTENT, headers.getReceivedDeliveryMode());
+            assertEquals(id.toString(), headers.getMessageId());
+            assertEquals("invoices", headers.getReceivedExchange());
+            assertEquals("invoice.generated", headers.getReceivedRoutingKey());
+            var body = json.readTree(delivery.getBody());
+            assertEquals(id.toString(), body.get("eventId").asString());
+            assertEquals("InvoiceGenerated", body.get("eventType").asString());
+            assertTrue(body.get("version").isIntegralNumber());
+            assertEquals(1, body.get("version").asInt());
+            assertDoesNotThrow(() -> java.time.Instant.parse(body.get("occurredAt").asString()));
+            assertEquals(9L, body.get("orderId").longValue());
+            assertEquals(customer, body.get("customerId").longValue());
+            assertEquals(jdbc.queryForObject("SELECT id FROM invoices WHERE customer_id=?", Long.class, customer),
+                    body.get("invoiceId").longValue());
+            assertEquals(new BigDecimal("1179.99"), body.get("totalAmount").decimalValue());
+            assertEquals("ISSUED", body.get("status").asString());
+            assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM invoice_outbox WHERE published_at IS NOT NULL",
+                    Integer.class));
+            jdbc.update("UPDATE invoice_outbox SET next_attempt_at = now()");
+            relay.publishPending();
+            assertNull(rabbit.receive(audit.getName(), 250));
+        } finally {
+            admin.deleteQueue(audit.getName());
+        }
+    }
+
+    @Test
+    void failureSavingOutboundEventRollsBackInvoiceAndReceipt() {
+        long customer = customer();
+        var order = json.readValue(event(customer, 10, "10.00", 0).getBody(), OrderPlaced.class);
+        jdbc.execute("ALTER TABLE invoice_outbox ADD CONSTRAINT reject_test_event CHECK (false)");
+        try {
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () -> orders.process(order));
+            assertEquals(0, invoiceCount(customer));
+            assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM processed_orders WHERE event_id=?",
+                    Integer.class, order.eventId()));
+        } finally {
+            jdbc.execute("ALTER TABLE invoice_outbox DROP CONSTRAINT reject_test_event");
+        }
+        orders.process(order);
+        assertEquals(1, invoiceCount(customer));
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM invoice_outbox", Integer.class));
+    }
+
 
     @Test
     void replayCreatesOneInvoiceAndNextOrderStillProcesses() {
@@ -61,6 +146,7 @@ class OrderMessagingIntegrationTest {
         // The second order follows the replay on the single consumer and exercises the largest total.
         send(event(customer, 4, "9999999999.99", 100));
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(2, invoiceCount(customer)));
+        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM invoice_outbox", Integer.class));
         assertEquals(new BigDecimal("1179.99"), total(customer, 3));
         assertEquals(new BigDecimal("19999999999.98"), total(customer, 4));
     }
@@ -124,6 +210,7 @@ class OrderMessagingIntegrationTest {
             two.get(10, TimeUnit.SECONDS);
         }
         assertEquals(1, invoiceCount(customer));
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM invoice_outbox", Integer.class));
         assertEquals(new BigDecimal("10.00"), total(customer, 6));
     }
 
