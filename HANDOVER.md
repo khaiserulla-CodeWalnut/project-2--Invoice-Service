@@ -56,3 +56,14 @@ Branch `test/invoice-new-routes`, opened as a PR into `feature/invoice-managemen
 - `InvoiceStatusAndPagingTest` (Mockito, 13 tests): ISSUED to PAID or CANCELLED, repeating a decision, PAID and CANCELLED can't switch (409, status unchanged), unknown invoice 404, invalid paging 400 before any query, unknown customer 404, and the repository is asked for newest first with the requested page.
 - `NewRoutesTest` (`@WebMvcTest`, 13 tests): invoice lookup JSON and 404, list defaults (page 0, size 10), page totals, non-numeric page 400, unknown customer 404, PATCH success, invalid or missing status 400 with the field message, 409 passed through with its message.
 - `InvoiceStatusRaceTest` (Testcontainers, 1 test): 2 PAID and 2 CANCELLED sent at once. The winning decision gets two 200s, the other gets two 409s, and the stored status matches the winner.
+
+## Round 4 draft — Invoice consumer (Asif)
+
+Start with the [messaging walkthrough](README.md#project-4-draft--consume-orderplaced). The default app remains REST-only. The messaging profile uses the existing Order broker. It declares the inbound queue, topic binding and dead-letter queue. No changes are required to the Order source for this check.
+
+- `OrderPlacedListener` checks the v1 payload and AMQP message ID before entering retries. `OrderInvoiceService.process` opens a fresh transaction per attempt. The processed event and invoice commit together. Replays of the same UUID are ignored.
+- The invoice total now has 11 integer digits and two decimal places. The inherited HTTP tax-rate validation is unchanged.
+- Verified with Java 21, PostgreSQL 17 and RabbitMQ 4. The broker tests cover replay, maximum totals, concurrent claims, invalid message IDs, unknown customers and rollback after a simulated serialization failure.
+- Separately ran Order commit `ace48f2` and this app against an isolated broker and separate databases. Placing a 999.99 order at 18% created an ISSUED invoice for 1179.99. The processed row linked the event, order and invoice IDs. Start Invoice before placing orders while the upstream routing fix is pending.
+
+Next steps for Asif include reliable InvoiceGenerated publication, Order-side tests and checking the full Audit flow. Avoid using this draft with live orders expecting downstream events. Already committed event IDs will be skipped on replay.

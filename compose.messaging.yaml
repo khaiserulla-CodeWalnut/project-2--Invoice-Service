@@ -1,0 +1,9 @@
+# Use with compose.yaml on Docker Desktop to connect to the Order project's broker.
+services:
+  app:
+    environment:
+      SPRING_PROFILES_ACTIVE: messaging
+      SPRING_RABBITMQ_HOST: ${SPRING_RABBITMQ_HOST:-host.docker.internal}
+      SPRING_RABBITMQ_PORT: ${SPRING_RABBITMQ_PORT:-5672}
+      SPRING_RABBITMQ_USERNAME: ${SPRING_RABBITMQ_USERNAME:?Set the shared broker username}
+      SPRING_RABBITMQ_PASSWORD: ${SPRING_RABBITMQ_PASSWORD:?Set the shared broker password}

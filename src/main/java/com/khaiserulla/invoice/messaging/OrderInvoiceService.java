@@ -1,0 +1,35 @@
+package com.khaiserulla.invoice.messaging;
+
+import com.khaiserulla.invoice.service.InvoiceService;
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+@Profile("messaging")
+class OrderInvoiceService {
+    private final JdbcTemplate jdbc;
+    private final InvoiceService invoices;
+
+    OrderInvoiceService(JdbcTemplate jdbc, InvoiceService invoices) {
+        this.jdbc = jdbc;
+        this.invoices = invoices;
+    }
+
+    @Transactional
+    public void process(OrderPlaced event) {
+        // Concurrent deliveries wait on the primary key. A rollback releases the claim.
+        int claimed = jdbc.update("""
+                INSERT INTO processed_orders (event_id, order_id) VALUES (?, ?)
+                ON CONFLICT (event_id) DO NOTHING
+                """, event.eventId(), event.orderId());
+        if (claimed == 0) {
+            return;
+        }
+
+        var invoice = invoices.createInvoice(event.invoiceRequest());
+        jdbc.update("UPDATE processed_orders SET invoice_id = ? WHERE event_id = ?",
+                invoice.id(), event.eventId());
+    }
+}

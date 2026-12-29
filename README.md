@@ -4,6 +4,36 @@ A small Spring Boot service for creating customers and invoices. When you create
 
 Data is stored in PostgreSQL, which runs in Docker. See [Round 2 scope](#assigned-round-2-work) for the handover, optional changes and decisions awaiting confirmation.
 
+## Project 4 draft — consume OrderPlaced
+
+The default REST workflow below still runs without RabbitMQ. Enable the `messaging` profile to process [OrderPlaced v1](https://github.com/khaiserulla-CodeWalnut/project-4-order-service/blob/ace48f2067d51f8eedfd23f226e8f40510121a3c/EVENTS.md). This milestone ends at a saved invoice. Publishing `InvoiceGenerated` to Audit is pending.
+
+### Run against the Order broker
+
+1. Start the Order project's RabbitMQ and PostgreSQL services. Use a broker account that can declare and bind queues on the same virtual host as Order. Use synthetic data.
+2. For Docker Desktop set `SPRING_RABBITMQ_USERNAME` and `SPRING_RABBITMQ_PASSWORD` in your shell or the ignored local `.env`. The override connects to `host.docker.internal:5672`. Override `SPRING_RABBITMQ_HOST` and `SPRING_RABBITMQ_PORT` if needed.
+3. From Invoice run `docker compose -f compose.yaml -f compose.messaging.yaml up --build -d`. For a host Maven run, start only Invoice PostgreSQL, export the broker settings in your shell, use localhost as the host and run `SPRING_PROFILES_ACTIVE=messaging mvn spring-boot:run`.
+4. **Before placing an order**, check the RabbitMQ dashboard for one active Invoice consumer and a binding from topic exchange `orders` to `invoice-service.order-placed` with routing key `order.placed`. The reviewed Order relay can mark an unroutable event as published. Start the Order API after the binding exists.
+5. Create a customer in Invoice and use the returned ID in the Order request. Replace both occurrences of 1 with that ID.
+
+```sh
+curl -i http://localhost:8080/customers -H 'Content-Type: application/json' \
+  -d '{"name":"Mira","email":"mira@example.com"}'
+curl -i http://localhost:8081/orders -H 'Content-Type: application/json' \
+  -d '{"customerId":1,"description":"Mobile","amount":999.99,"taxRate":18}'
+curl 'http://localhost:8080/customers/1/invoices?page=0&size=10'
+```
+
+Order returns 201 before asynchronous processing finishes. Refresh the last request after the relay runs. Expect an ISSUED invoice with 180.00 tax and a total of 1179.99.
+
+### Delivery guarantees and failure checks
+
+- A JSON message must carry a RabbitMQ `message_id` matching the payload UUID. The listener reads the raw body without a Java type header. It checks the event version, customer and order IDs, timestamp and invoice fields.
+- The consumer inserts the event UUID into `processed_orders`, creates the invoice using the existing service, then records its invoice ID in one transaction. PostgreSQL serializes duplicate claims. Only successful transactions retain a claim. Deduplication is by event ID, so the publisher must reuse the UUID on retries. These records are retained indefinitely.
+- Unknown customers, malformed events and mismatched IDs go directly to `invoice-service.order-placed.dlq`. Database and transaction failures get two retries after the initial attempt. After exhaustion the message goes to the same queue. To replay after correcting an underlying problem, keep the original event and message ID.
+- A valid maximum amount at 100% tax totals 19,999,999,999.98. The total column now uses NUMERIC(13,2). This project uses Hibernate schema update, which can widen an existing column at startup. The messaging profile also creates the receipt table via `processed-orders.sql`.
+- Run `mvn -Dtest=OrderMessagingIntegrationTest test` with Docker for the five broker/database checks. They use disposable containers and v1 messages. The separate two-service walkthrough above exercises the actual Order publisher.
+
 ## Run with Docker Compose
 
 1. Start Docker Desktop or Rancher Desktop with Compose.
@@ -118,4 +148,4 @@ Khaiser’s peer tests for the three new routes are pending. Check customer isol
 
 ## Known limits
 
-The original tax-rate validation allows more fractional digits than the database stores. Adding tax to a maximum-size invoice can also exceed the total column’s precision. See [handover notes](HANDOVER.md) for follow-up.
+The original tax-rate validation allows more fractional digits than the database stores. The Project 4 change widens the total column to accommodate tax on maximum-size invoices. See [handover notes](HANDOVER.md) for follow-up.

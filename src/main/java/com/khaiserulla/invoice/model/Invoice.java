@@ -28,7 +28,7 @@ public class Invoice {
     @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal taxAmount;             // e.g. 180.00
 
-    @Column(nullable = false, precision = 12, scale = 2)
+    @Column(nullable = false, precision = 13, scale = 2)
     private BigDecimal totalAmount;           // e.g. 1180.00
 
     @Enumerated(EnumType.STRING)
