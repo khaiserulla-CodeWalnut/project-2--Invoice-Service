@@ -72,3 +72,9 @@ Start with the [messaging walkthrough](README.md#project-4-draft--consume-orderp
 - Start Invoice and Audit on the same RabbitMQ virtual host before placing orders. Check both queue bindings and the Audit history. If no queue matches, the row stays pending and becomes eligible for retry after ten seconds. An unrelated matching queue can also produce a successful confirmation.
 - Verified 57 tests on Java 21. In a separate live run with Order at `ace48f2` and Audit at `c787fcf`, the first order arrived before the Audit queue was bound. The relay recovered the original event after Audit started. The history API returned 1179.99, the expected IDs and ISSUED. Replaying that event left one matching record. A second order with Audit online produced a separate entry for 11.80.
 - Remaining work includes the inherited Order tests and the upstream routing review. The three-service check covered messaging and persistence. Distributed tracing remains a separate handover task.
+
+## Consumer tests - Khaiser, 30 December
+
+Branch `test/order-placed-listener`, opened as a PR into `feature/order-placed-consumer`. 75 tests, all passing.
+
+`OrderPlacedListenerTest` (Mockito, 18) checks `OrderPlacedListener` on its own: a valid event reaches `OrderInvoiceService.process` with every field, and an uppercase `message_id` still matches. Nine invalid payloads (version 2 or 1.0, wrong event type, missing order ID, customer 0, amount as text or with 3 decimals, tax rate above 100, blank description), broken JSON, a trailing second object, and a missing or different `message_id` are rejected without processing. A database error is retried and then succeeds after 3 attempts, a lasting one leaves the listener after 3 attempts, and an unknown customer leaves it after 1. Both go to `invoice-service.order-placed.dlq`.
