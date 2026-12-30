@@ -11,6 +11,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.amqp.core.AmqpAdmin;
 import org.springframework.amqp.core.BindingBuilder;
 import org.springframework.amqp.core.MessageDeliveryMode;
@@ -195,6 +198,40 @@ class OrderMessagingIntegrationTest {
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(1, invoiceCount(customer)));
         assertEquals(2L, jdbc.queryForObject("SELECT last_value FROM retry_attempt", Long.class));
         assertEquals(new BigDecimal("118.00"), total(customer, 8));
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void changedReplayWarnsWithoutLoggingPayloadOrChangingInvoice(CapturedOutput output) {
+        long customer = customer();
+        String body = new String(event(customer, 81, "10.00", 0).getBody(), StandardCharsets.UTF_8);
+        var original = json.readValue(body, OrderPlaced.class);
+        String warning = "Ignoring conflicting OrderPlaced replay for eventId=" + original.eventId();
+        orders.process(original);
+        orders.process(json.readValue(body.replace("10.00", "10.0"), OrderPlaced.class));
+        assertFalse(output.getAll().contains(warning));
+
+        orders.process(json.readValue(body.replace("Mobile", "Private replay description"), OrderPlaced.class));
+        assertTrue(output.getAll().contains(warning));
+        assertFalse(output.getAll().contains("Private replay description"));
+        assertEquals(1, invoiceCount(customer));
+        assertEquals(new BigDecimal("10.00"), total(customer, 81));
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM invoice_outbox", Integer.class));
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void legacyReceiptOnlyWarnsForAKnownOrderMismatch(CapturedOutput output) {
+        long customer = customer();
+        String body = new String(event(customer, 82, "10.00", 0).getBody(), StandardCharsets.UTF_8);
+        var original = json.readValue(body, OrderPlaced.class);
+        jdbc.update("INSERT INTO processed_orders (event_id, order_id) VALUES (?, ?)", original.eventId(), 82);
+        String warning = "Ignoring conflicting OrderPlaced replay for eventId=" + original.eventId();
+        orders.process(original);
+        assertFalse(output.getAll().contains(warning));
+        orders.process(json.readValue(body.replace("\"orderId\":82", "\"orderId\":83"), OrderPlaced.class));
+        assertTrue(output.getAll().contains(warning));
+        assertEquals(0, invoiceCount(customer));
     }
 
     @Test

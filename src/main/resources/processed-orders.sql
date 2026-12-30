@@ -4,6 +4,9 @@ CREATE TABLE IF NOT EXISTS processed_orders (
     invoice_id BIGINT UNIQUE
 );
 
+-- Existing receipts have no original body to compare against.
+ALTER TABLE processed_orders ADD COLUMN IF NOT EXISTS payload_hash BYTEA;
+
 CREATE TABLE IF NOT EXISTS invoice_outbox (
     event_id UUID PRIMARY KEY,
     source_event_id UUID NOT NULL UNIQUE REFERENCES processed_orders(event_id),
