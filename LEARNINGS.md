@@ -119,3 +119,18 @@ Client <- Controller <- Service <- Repository <- DB
 - `verifyNoInteractions` proves bad input is rejected before the service or the database is touched.
 - Testing each layer on its own: the service test checks when a 409 is thrown, and the controller test checks that a 409 from the service reaches the client as a 409 with the message.
 - With 2 PAID and 2 CANCELLED sent at once, the winner's two requests get 200 (a repeat is allowed) and the other two get 409. Comparing the whole list of statuses against the stored status checks all four in one assert.
+
+## 30 December 2026 — Asif, consuming OrderPlaced
+
+- A retry can deliver the same order twice. I check the envelope message ID against the event UUID and claim that UUID in `processed_orders`. The claim, invoice and outgoing event are written in one PostgreSQL transaction. If the outbox insert fails, the claim rolls back so the next attempt can still succeed.
+- The relay publishes the saved InvoiceGenerated event. A missing binding leaves it pending. I tested restoring the binding and retrying. A crash after delivery but before marking the row published can still cause a repeat, so the outgoing UUID must stay stable.
+- Malformed events and unknown customers go to `invoice-service.order-placed.dlq`. Database failures get two retries after the initial attempt. Keeping invalid input out of the retry loop makes the queue useful for investigating failures.
+- My local rehearsal created one invoice from Order. The history endpoint and Audit both returned ISSUED and 1179.99. I checked the downstream record because a broker confirmation alone cannot prove it reached MongoDB.
+
+## 30 December - Khaiser, consumer tests
+
+- Only exceptions listed in the retry policy are retried. An unknown customer fails the same way every time, so it goes straight to the DLQ.
+- With `default-requeue-rejected=false` and a dead-letter exchange on the queue, anything that leaves the listener ends up in the DLQ instead of being requeued.
+- A Spring profile (`messaging`) keeps the RabbitMQ beans out of the plain REST app.
+- Claiming the event ID with `INSERT ... ON CONFLICT DO NOTHING` in the same transaction as the invoice gives one invoice per event, and a rollback releases the claim.
+- `FOR UPDATE SKIP LOCKED` with a short lease lets several relay instances share one outbox table without sending the same row twice.

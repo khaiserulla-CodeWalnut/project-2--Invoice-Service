@@ -56,3 +56,25 @@ Branch `test/invoice-new-routes`, opened as a PR into `feature/invoice-managemen
 - `InvoiceStatusAndPagingTest` (Mockito, 13 tests): ISSUED to PAID or CANCELLED, repeating a decision, PAID and CANCELLED can't switch (409, status unchanged), unknown invoice 404, invalid paging 400 before any query, unknown customer 404, and the repository is asked for newest first with the requested page.
 - `NewRoutesTest` (`@WebMvcTest`, 13 tests): invoice lookup JSON and 404, list defaults (page 0, size 10), page totals, non-numeric page 400, unknown customer 404, PATCH success, invalid or missing status 400 with the field message, 409 passed through with its message.
 - `InvoiceStatusRaceTest` (Testcontainers, 1 test): 2 PAID and 2 CANCELLED sent at once. The winning decision gets two 200s, the other gets two 409s, and the stored status matches the winner.
+
+## Round 4 draft — Invoice consumer (Asif)
+
+Start with the [messaging walkthrough](README.md#project-4-draft--consume-orderplaced). The default app remains REST-only. The messaging profile uses the existing Order broker. It declares the inbound queue, topic binding and dead-letter queue. No changes are required to the Order source for this check.
+
+- `OrderPlacedListener` checks the v1 payload and AMQP message ID before entering retries. `OrderInvoiceService.process` opens a fresh transaction per attempt. The processed event and invoice commit together. Replays of the same UUID are ignored.
+- The invoice total now has 11 integer digits and two decimal places. The inherited HTTP tax-rate validation is unchanged.
+- Verified with Java 21, PostgreSQL 17 and RabbitMQ 4. The broker tests cover replay, maximum totals, concurrent claims, invalid message IDs, unknown customers and rollback after a simulated serialization failure.
+- Separately ran Order commit `ace48f2` and this app against an isolated broker and separate databases. Placing a 999.99 order at 18% created an ISSUED invoice for 1179.99. The processed row linked the event, order and invoice IDs. Start Invoice before placing orders while the upstream routing fix is pending.
+
+### Round 4 draft update — InvoiceGenerated
+
+- `OrderInvoiceService` stores the v1 event with the invoice in PostgreSQL. `InvoiceOutboxRelay` uses publisher confirmations and mandatory returns, retrying the same payload and UUID until routed. Delivery is at least once. Direct REST calls and receipts from before this change do not create events.
+- Start Invoice and Audit on the same RabbitMQ virtual host before placing orders. Check both queue bindings and the Audit history. If no queue matches, the row stays pending and becomes eligible for retry after ten seconds. An unrelated matching queue can also produce a successful confirmation.
+- Verified 57 tests on Java 21. In a separate live run with Order at `ace48f2` and Audit at `c787fcf`, the first order arrived before the Audit queue was bound. The relay recovered the original event after Audit started. The history API returned 1179.99, the expected IDs and ISSUED. Replaying that event left one matching record. A second order with Audit online produced a separate entry for 11.80.
+- Remaining work includes the inherited Order tests and the upstream routing review. The three-service check covered messaging and persistence. Distributed tracing remains a separate handover task.
+
+## Consumer tests - Khaiser, 30 December
+
+Branch `test/order-placed-listener`, opened as a PR into `feature/order-placed-consumer`. 75 tests, all passing.
+
+`OrderPlacedListenerTest` (Mockito, 18) checks `OrderPlacedListener` on its own: a valid event reaches `OrderInvoiceService.process` with every field, and an uppercase `message_id` still matches. Nine invalid payloads (version 2 or 1.0, wrong event type, missing order ID, customer 0, amount as text or with 3 decimals, tax rate above 100, blank description), broken JSON, a trailing second object, and a missing or different `message_id` are rejected without processing. A database error is retried and then succeeds after 3 attempts, a lasting one leaves the listener after 3 attempts, and an unknown customer leaves it after 1. Both go to `invoice-service.order-placed.dlq`.
