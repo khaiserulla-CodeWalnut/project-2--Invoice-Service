@@ -126,3 +126,11 @@ Client <- Controller <- Service <- Repository <- DB
 - The relay publishes the saved InvoiceGenerated event. A missing binding leaves it pending. I tested restoring the binding and retrying. A crash after delivery but before marking the row published can still cause a repeat, so the outgoing UUID must stay stable.
 - Malformed events and unknown customers go to `invoice-service.order-placed.dlq`. Database failures get two retries after the initial attempt. Keeping invalid input out of the retry loop makes the queue useful for investigating failures.
 - My local rehearsal created one invoice from Order. The history endpoint and Audit both returned ISSUED and 1179.99. I checked the downstream record because a broker confirmation alone cannot prove it reached MongoDB.
+
+## 30 December - Khaiser, consumer tests
+
+- Only exceptions listed in the retry policy are retried. An unknown customer fails the same way every time, so it goes straight to the DLQ.
+- With `default-requeue-rejected=false` and a dead-letter exchange on the queue, anything that leaves the listener ends up in the DLQ instead of being requeued.
+- A Spring profile (`messaging`) keeps the RabbitMQ beans out of the plain REST app.
+- Claiming the event ID with `INSERT ... ON CONFLICT DO NOTHING` in the same transaction as the invoice gives one invoice per event, and a rollback releases the claim.
+- `FOR UPDATE SKIP LOCKED` with a short lease lets several relay instances share one outbox table without sending the same row twice.
