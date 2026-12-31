@@ -1,5 +1,6 @@
 package com.khaiserulla.invoice.messaging;
 
+import io.opentelemetry.context.Scope;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
@@ -40,8 +41,8 @@ class InvoiceOutboxRelay {
                         WHERE published_at IS NULL AND next_attempt_at <= now()
                         ORDER BY next_attempt_at, event_id LIMIT 1 FOR UPDATE SKIP LOCKED
                     )
-                    RETURNING event_id, payload
-                    """, (rs, n) -> new Pending(rs.getObject(1, UUID.class), rs.getString(2)));
+                    RETURNING event_id, payload, traceparent
+                    """, (rs, n) -> new Pending(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3)));
             if (rows.isEmpty()) {
                 return;
             }
@@ -70,11 +71,14 @@ class InvoiceOutboxRelay {
                 .setMessageId(event.id().toString())
                 .build();
         var correlation = new CorrelationData();
-        rabbit.send(OrderMessaging.INVOICES, OrderMessaging.GENERATED_KEY, message, correlation);
+        // Continue the trace of the OrderPlaced message that created the row
+        try (Scope ignored = OutboxTrace.resume(event.traceparent())) {
+            rabbit.send(OrderMessaging.INVOICES, OrderMessaging.GENERATED_KEY, message, correlation);
+        }
         var confirm = correlation.getFuture().get(5, TimeUnit.SECONDS);
         // A broker can ACK a publish even when no queue matched its routing key.
         return confirm.ack() && correlation.getReturned() == null;
     }
 
-    private record Pending(UUID id, String payload) {}
+    private record Pending(UUID id, String payload, String traceparent) {}
 }

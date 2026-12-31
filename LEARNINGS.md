@@ -134,3 +134,9 @@ Client <- Controller <- Service <- Repository <- DB
 - A Spring profile (`messaging`) keeps the RabbitMQ beans out of the plain REST app.
 - Claiming the event ID with `INSERT ... ON CONFLICT DO NOTHING` in the same transaction as the invoice gives one invoice per event, and a rollback releases the claim.
 - `FOR UPDATE SKIP LOCKED` with a short lease lets several relay instances share one outbox table without sending the same row twice.
+
+## 31 December - Khaiser, tracing
+
+- The outbox delay breaks a trace: the relay runs on a scheduler thread with no request context. Saving `traceparent` with the row and resuming it around the send joins the publish back to the original trace.
+- `W3CTraceContextPropagator` turns the current trace into a `traceparent` string and back. The OpenTelemetry API is a thin layer; the agent provides the implementation at runtime.
+- A `Scope` from `makeCurrent()` must be closed, so try-with-resources keeps the resumed trace from leaking into the next row.
