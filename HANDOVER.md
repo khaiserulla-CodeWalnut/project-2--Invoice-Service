@@ -88,3 +88,4 @@ Branch `feature/tracing`.
 - Every log line shows `[service,traceId,spanId]` through `logging.pattern.level`.
 - `OutboxTraceTest` covers saving and resuming the trace.
 - How to run all three services with the agent and Jaeger: see the Audit Service README, "Trace one order across all three services".
+- After Asif's review: `OrderInvoiceService.process` logs one INFO line with the invoice, order and event IDs inside the consumer span, so the Invoice console has a line with the order's trace ID. No payload is logged.

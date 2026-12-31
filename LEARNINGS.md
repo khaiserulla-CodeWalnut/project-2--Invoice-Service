@@ -140,3 +140,4 @@ Client <- Controller <- Service <- Repository <- DB
 - The outbox delay breaks a trace: the relay runs on a scheduler thread with no request context. Saving `traceparent` with the row and resuming it around the send joins the publish back to the original trace.
 - `W3CTraceContextPropagator` turns the current trace into a `traceparent` string and back. The OpenTelemetry API is a thin layer; the agent provides the implementation at runtime.
 - A `Scope` from `makeCurrent()` must be closed, so try-with-resources keeps the resumed trace from leaking into the next row.
+- A log pattern with `%X{trace_id}` only decorates lines that are written. A service that logs nothing on success has nothing to match in its console, so each consumer needs one success line inside its span.
