@@ -54,7 +54,10 @@ class OrderInvoiceService {
         // Freeze the original ISSUED snapshot before commit, including the ID used on every retry.
         var generated = InvoiceGenerated.from(event.orderId(), invoice);
         jdbc.update("""
-                INSERT INTO invoice_outbox (event_id, source_event_id, payload) VALUES (?, ?, ?)
-                """, generated.eventId(), event.eventId(), json.writeValueAsString(generated));
+                INSERT INTO invoice_outbox (event_id, source_event_id, payload, traceparent) VALUES (?, ?, ?, ?)
+                """, generated.eventId(), event.eventId(), json.writeValueAsString(generated), OutboxTrace.current());
+        // IDs only, no payload. Logged inside the consumer's span, so the line carries the order's trace ID.
+        log.info("Invoice {} created for order {}, InvoiceGenerated event {} queued",
+                invoice.id(), event.orderId(), generated.eventId());
     }
 }

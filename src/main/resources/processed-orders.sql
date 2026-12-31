@@ -15,5 +15,8 @@ CREATE TABLE IF NOT EXISTS invoice_outbox (
     published_at TIMESTAMPTZ
 );
 
+-- The trace of the OrderPlaced message, so the relay's publish joins the same trace
+ALTER TABLE invoice_outbox ADD COLUMN IF NOT EXISTS traceparent TEXT;
+
 CREATE INDEX IF NOT EXISTS invoice_outbox_pending
     ON invoice_outbox (next_attempt_at, event_id) WHERE published_at IS NULL;

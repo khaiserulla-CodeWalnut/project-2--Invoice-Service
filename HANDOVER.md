@@ -78,3 +78,14 @@ Start with the [messaging walkthrough](README.md#project-4-draft--consume-orderp
 Branch `test/order-placed-listener`, opened as a PR into `feature/order-placed-consumer`. 75 tests, all passing.
 
 `OrderPlacedListenerTest` (Mockito, 18) checks `OrderPlacedListener` on its own: a valid event reaches `OrderInvoiceService.process` with every field, and an uppercase `message_id` still matches. Nine invalid payloads (version 2 or 1.0, wrong event type, missing order ID, customer 0, amount as text or with 3 decimals, tax rate above 100, blank description), broken JSON, a trailing second object, and a missing or different `message_id` are rejected without processing. A database error is retried and then succeeds after 3 attempts, a lasting one leaves the listener after 3 attempts, and an unknown customer leaves it after 1. Both go to `invoice-service.order-placed.dlq`.
+
+## Tracing - Khaiser, 31 December
+
+Branch `feature/tracing`.
+
+- The Invoice outbox saves the current W3C `traceparent` with each row, and the relay resumes it around `rabbit.send`. The publish then belongs to the original trace instead of starting a new one on the scheduler thread. `OutboxTrace` holds the two helpers, and `opentelemetry-api` comes from Spring Boot's dependency management.
+- Without the agent there is no trace: `traceparent` stays null and the relay behaves exactly as before.
+- Every log line shows `[service,traceId,spanId]` through `logging.pattern.level`.
+- `OutboxTraceTest` covers saving and resuming the trace.
+- How to run all three services with the agent and Jaeger: see the Audit Service README, "Trace one order across all three services".
+- After Asif's review: `OrderInvoiceService.process` logs one INFO line with the invoice, order and event IDs inside the consumer span, so the Invoice console has a line with the order's trace ID. No payload is logged.
